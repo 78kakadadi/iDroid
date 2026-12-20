@@ -220,6 +220,32 @@ class FrameHint {
     return parse_proc_stat(buf, comm, ticks);
   }
 
+  // A guest thread's CPU time in nanoseconds, schedstat's first field, through a descriptor
+  // kept for this guest so a frame reads no file of `/proc` more than once opened. The file
+  // is read at offset 0 (procfs regenerates its contents there). False where the thread ended
+  // or the read failed; the descriptor is closed for a later report to open again.
+  static bool proc_thread_cpu_ns(int32_t tid, int* fd, uint64_t* ns) {
+    if (!fd || !ns) return false;
+    if (*fd < 0) {
+      char path[64];
+      snprintf(path, sizeof path, "/proc/%d/schedstat", tid);
+      *fd = open(path, O_RDONLY | O_CLOEXEC);
+      if (*fd < 0) return false;
+    }
+    char buf[96];
+    const ssize_t n = pread(*fd, buf, sizeof buf - 1, 0);
+    if (n <= 0) {
+      close(*fd);
+      *fd = -1;
+      return false;
+    }
+    buf[n] = '\0';
+    unsigned long long on_cpu = 0;
+    if (sscanf(buf, "%llu", &on_cpu) != 1) return false;
+    *ns = static_cast<uint64_t>(on_cpu);
+    return true;
+  }
+
   // The hint service's functions, this process's threads and clock, and what each of those
   // threads is: the platform's below, a test's where it gives them.
   struct Seams {
@@ -232,6 +258,10 @@ class FrameHint {
     // A guest thread's name, false where the thread is gone: one that is gone or now another's
     // leaves the guest's session.
     bool (*guest_comm)(int32_t tid, char (&comm)[64]) = nullptr;
+    // A guest thread's CPU time in nanoseconds (schedstat's first field), through `fd`, which
+    // the caller keeps between reports and the implementation opens when negative; false where
+    // the thread is gone.
+    bool (*thread_cpu_ns)(int32_t tid, int* fd, uint64_t* ns) = nullptr;
     CreateSession create = nullptr;
     UpdateTarget update_target = nullptr;
     ReportActual report = nullptr;
@@ -250,6 +280,10 @@ class FrameHint {
       : say_(say), seams_(seams), manager_(manager) {
     defaults();
     loaded_ = true;
+  }
+
+  ~FrameHint() {
+    for (Guest& g : guests_) forget_guest_cpu(g);
   }
 
   // The placement scan has already read every comm. Pass its result to the
@@ -297,6 +331,8 @@ class FrameHint {
     // for a placement scan's snapshot, and theirs are not read again at each of those frames.
     if (guests_changed_ || guests_at_ < 0 || now - guests_at_ >= kThreadRefreshNs) update_guests(now);
     if (!session_ && !guest_session_) return;
+    const int64_t gap = last_report_at_ < 0 ? 0 : now - last_report_at_;
+    const int64_t app_cpu_ns = guest_session_ ? guest_main_cpu_ns(gap) : 0;
     if (session_ && effective_target != target_ns_ && seams_.update_target(session_, effective_target) == 0)
       target_ns_ = effective_target;
     if (guest_session_ && effective_target != guest_target_ns_ &&
@@ -307,7 +343,6 @@ class FrameHint {
     // reaches the idle threshold there. Request headroom once when the cadence
     // picks up, never for the idle updates themselves. A slow frame that spent
     // most of the interval drawing is still work, so it breaks the idle run.
-    const int64_t gap = last_report_at_ < 0 ? 0 : now - last_report_at_;
     const bool active = active_interval(gap);
     const bool resume = gap > kIdleGapNs ||
         (active && sparse_since_ >= 0 && last_report_at_ - sparse_since_ > kIdleGapNs);
@@ -317,12 +352,14 @@ class FrameHint {
       sparse_since_ = last_report_at_;
     if (resume) reported_ns = std::max(actual_ns, effective_target * 2);
     last_report_at_ = now;
-    for (void* session : {session_, guest_session_}) {
-      if (!session) continue;
+    auto send = [&](void* session, int64_t ns) {
+      if (!session) return;
       if (resume && seams_.notify_workload_increase)
         seams_.notify_workload_increase(session, true, true, "idroid-resume");
-      seams_.report(session, reported_ns);
-    }
+      seams_.report(session, ns);
+    };
+    send(session_, reported_ns);
+    send(guest_session_, std::max(reported_ns, app_cpu_ns));
     note(now, actual_ns, drawn);
   }
 
@@ -340,10 +377,11 @@ class FrameHint {
     for (auto it = guests_.begin(); it != guests_.end(); ++it) {
       if (it->tid != tid) continue;
       if (it->comm == comm && (it->compositor || !compositor)) return;  // nothing new
+      forget_guest_cpu(*it);
       guests_.erase(it);
       break;
     }
-    guests_.push_back({tid, comm, compositor});
+    guests_.push_back({tid, comm, compositor, 0, false, -1});
     if (guests_.size() > kMaxGuests) prune_guests();
     if (guests_.size() > kMaxGuests) {
       int32_t newest_shell = -1;
@@ -358,12 +396,23 @@ class FrameHint {
       });
       if (app == guests_.end())
         app = std::find_if(guests_.begin(), guests_.end(), [](const Guest& guest) { return !guest.compositor; });
+      auto& gone = app != guests_.end() ? *app : *guests_.begin();
+      forget_guest_cpu(gone);
       guests_.erase(app != guests_.end() ? app : guests_.begin());
     }
     guests_changed_ = true;
   }
 
  private:
+  struct Guest {
+    int32_t tid;
+    std::string comm;  // as named: another name is another thread
+    bool compositor;   // the thread that gives the compositor's swaps, not an app's main thread
+    uint64_t cpu_ns = 0;  // its CPU time at the last report, from thread_cpu_ns
+    bool has_cpu = false;
+    int cpu_fd = -1;      // cached descriptor of /proc/<tid>/schedstat, or -1
+  };
+
   static constexpr int64_t kSecondNs = 1000000000;
   static constexpr int64_t kThreadRefreshNs = 2 * kSecondNs;
   static constexpr int64_t kIdleGapNs = 250000000;
@@ -394,6 +443,7 @@ class FrameHint {
     if (proc_threads && !seams_.vgpu_role) seams_.vgpu_role = &FrameHint::proc_vgpu_role;
     if (proc_threads && !seams_.thread_ticks) seams_.thread_ticks = &FrameHint::proc_thread_ticks;
     if (!seams_.guest_comm) seams_.guest_comm = &FrameHint::any_thread_comm;
+    if (!seams_.thread_cpu_ns) seams_.thread_cpu_ns = &FrameHint::proc_thread_cpu_ns;
   }
 
   static int64_t now_ns() {
@@ -826,14 +876,49 @@ class FrameHint {
     return true;
   }
 
+  // CPU time is what an app's own main thread spends preparing a frame. On a mid-range CPU's
+  // slower cores that is most of a late frame while the host's own work stays light: report
+  // the busiest admitted app's CPU time beside the host's delivery time, so Android's hint
+  // sees the CPU work too. The compositor's thread and SpringBoard are excluded: their work
+  // is the compositor's beat and its own frames, already named by the host session. The
+  // interval from one report to the next is the measurement, so it can include other work of
+  // that thread, and a gap longer than the idle threshold contributes nothing.
+  int64_t guest_main_cpu_ns(int64_t gap) {
+    int64_t busiest = 0;
+    for (Guest& g : guests_) {
+      if (g.compositor || is_shell_guest(g.comm)) continue;
+      uint64_t ns = 0;
+      if (!seams_.thread_cpu_ns || !seams_.thread_cpu_ns(g.tid, &g.cpu_fd, &ns)) {
+        g.has_cpu = false;
+        continue;
+      }
+      if (g.has_cpu && ns >= g.cpu_ns) {
+        const uint64_t delta = ns - g.cpu_ns;
+        if (gap > 0 && gap <= kIdleGapNs && delta < static_cast<uint64_t>(kSecondNs) &&
+            delta > static_cast<uint64_t>(busiest))
+          busiest = static_cast<int64_t>(delta);
+      }
+      g.cpu_ns = ns;
+      g.has_cpu = true;
+    }
+    return busiest;
+  }
+
+  static void forget_guest_cpu(Guest& g) {
+    if (g.cpu_fd >= 0) close(g.cpu_fd);
+    g.cpu_fd = -1;
+    g.has_cpu = false;
+  }
+
   // Forgets the threads iOS named that are gone: one whose name changed is gone, its id perhaps
   // another thread's.
   void prune_guests() {
     for (auto it = guests_.begin(); it != guests_.end();) {
       char comm[64] = {};
-      if (!seams_.guest_comm(it->tid, comm) || it->comm != comm)
+      if (!seams_.guest_comm(it->tid, comm) || it->comm != comm) {
+        forget_guest_cpu(*it);
         it = guests_.erase(it);
-      else
+      } else
         ++it;
     }
   }
@@ -971,11 +1056,6 @@ class FrameHint {
   void* manager_ = nullptr;
   void* session_ = nullptr;
   std::vector<int32_t> tids_;  // the session's, sorted
-  struct Guest {
-    int32_t tid;
-    std::string comm;  // as named: another name is another thread
-    bool compositor;   // the thread that gives the compositor's swaps, not an app's main thread
-  };
   std::vector<Guest> guests_;         // iOS's threads that carry the frame, oldest named first
   bool guests_changed_ = false;       // named since the guest's session was last brought up to date
   int64_t guests_at_ = -1;            // when it was last brought up to date

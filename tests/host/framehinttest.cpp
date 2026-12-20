@@ -51,6 +51,7 @@ struct Fake {
   std::vector<std::vector<int32_t>> set_to;         // each setThreads'
   std::vector<std::string> log;
   std::map<int32_t, std::string> guests;  // iOS's threads that stand, by id, with their names
+  std::map<int32_t, uint64_t> cpu_ns;     // guest threads' schedstat CPU time, by id
   bool refuse_guests = false;             // a session with any of them in it is refused
   int guest_reads = 0;                    // names of iOS's threads read
 };
@@ -78,6 +79,13 @@ bool has_refused_tid(const int32_t* tids, size_t size) {
   for (size_t i = 0; i < size; ++i)
     if (tids[i] == g->refuse_tid) return true;
   return false;
+}
+bool seam_cpu_ns(int32_t tid, int* fd, uint64_t* ns) {
+  (void)fd;
+  auto it = g->cpu_ns.find(tid);
+  if (it == g->cpu_ns.end()) return false;
+  *ns = it->second;
+  return true;
 }
 bool seam_guest_comm(int32_t tid, char (&comm)[64]) {
   ++g->guest_reads;
@@ -140,6 +148,7 @@ FrameHint::Seams test_seams() {
   seams.self = seam_self;
   seams.thread_kind = seam_thread_kind;
   seams.guest_comm = seam_guest_comm;
+  seams.thread_cpu_ns = seam_cpu_ns;
   seams.create = seam_create;
   seams.update_target = seam_update_target;
   seams.report = seam_report;
@@ -186,6 +195,63 @@ void test_session_created_with_panel_target() {
   hint.report(5000000, 4000000);
   check(fake.created.empty() && fake.targets == std::vector<int64_t>({3000000, 3000000}),
         "a period change reaches both live sessions");
+}
+
+// The guest's session reports the busiest app main thread's CPU time between reports when
+// that exceeds the host's own delivery time; the compositor, SpringBoard and an idle gap
+// are not counted as a frame's app work.
+void test_guest_reports_app_main_cpu_time() {
+  Fake fake;
+  g = &fake;
+  fake.threads = {101, 102};
+  fake.guests[500] = "WindowServer";
+  fake.guests[501] = "SpringBoard";
+  fake.guests[502] = "SomeApp";
+  fake.guests[503] = "HeavyApp";
+  fake.guests[504] = "LeavingApp";
+  fake.cpu_ns[500] = 1000000;
+  fake.cpu_ns[501] = 2000000;
+  fake.cpu_ns[502] = 3000000;
+  fake.cpu_ns[503] = 4000000;
+  fake.cpu_ns[504] = 5000000;
+  FrameHint hint(seam_say, test_seams(), &fake);
+  hint.add_guest(500, true);
+  hint.add_guest(501);
+  hint.add_guest(502);
+  hint.add_guest(503);
+  hint.add_guest(504);
+  fake.now = 100000000;
+  hint.report(2000000, 8333333);
+  check(fake.reports == std::vector<int64_t>({2000000, 2000000}),
+        "the first report has no earlier sample to measure against");
+  // The app main threads consumed 6 ms and 7 ms; the compositor and SpringBoard more, which
+  // must not count. The host session keeps the host's 2 ms.
+  fake.reports.clear();
+  fake.now += 8333333;
+  fake.cpu_ns[500] += 50000000;
+  fake.cpu_ns[501] += 20000000;
+  fake.cpu_ns[502] += 6000000;
+  fake.cpu_ns[503] += 7000000;
+  fake.cpu_ns[504] += 1000000;
+  hint.report(2000000, 8333333);
+  check(fake.reports == std::vector<int64_t>({2000000, 7000000}),
+        "host reports 2 ms, the guest the busiest app's 7 ms");
+  // An idle gap: the app's CPU time over 300 ms is not a single frame's work.
+  fake.reports.clear();
+  fake.now += 300000000;
+  fake.cpu_ns[503] += 200000000;
+  hint.report(2000000, 8333333);
+  check(fake.reports == std::vector<int64_t>({12499998, 12499998}),
+        "a resume boost, not the whole idle interval's CPU time");
+  // An app thread that ended has no schedstat to read and stops being counted.
+  fake.reports.clear();
+  fake.now += 8333333;
+  fake.cpu_ns[503] += 8000000;
+  fake.guests.erase(503);
+  fake.cpu_ns.erase(503);
+  hint.report(2000000, 8333333);
+  check(fake.reports == std::vector<int64_t>({2000000, 2000000}),
+        "an ended app thread no longer counts");
 }
 
 void test_frame_policy() {
@@ -1600,6 +1666,7 @@ void test_guest_prioritizes_springboard_without_starving_apps() {
 
 int main() {
   test_session_created_with_panel_target();
+  test_guest_reports_app_main_cpu_time();
   test_frame_policy();
   test_timeout_samples();
   test_thread_cap();
