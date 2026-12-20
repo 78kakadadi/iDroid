@@ -273,6 +273,13 @@ class FrameHint {
     std::lock_guard<std::mutex> hold(lock_);
     if (unsupported_ || !load()) return;
     const int64_t now = seams_.now();
+    // A session's create carries the target as well as the update that follows it: some
+    // Android 17 power HALs anchor TargetDurationNanos at createSession and ignore a later
+    // updateTargetWorkDuration, which left a 120 Hz panel's session at 16.67 ms (60 Hz).
+    // Kept for this report so a session created inside the scans below starts at 75% of the
+    // frame period; the update below still confirms it once and follows later changes.
+    const int64_t effective_target = (period_ns * 3) / 4;
+    create_target_ns_ = effective_target;
     if (threads_at_ < 0 || now - threads_at_ >= kThreadRefreshNs) {
       // Start with a live scan. After idle, keep reporting on the old session
       // until a new placement scan arrives instead of walking /proc at resume.
@@ -290,7 +297,6 @@ class FrameHint {
     // for a placement scan's snapshot, and theirs are not read again at each of those frames.
     if (guests_changed_ || guests_at_ < 0 || now - guests_at_ >= kThreadRefreshNs) update_guests(now);
     if (!session_ && !guest_session_) return;
-    const int64_t effective_target = (period_ns * 3) / 4;
     if (session_ && effective_target != target_ns_ && seams_.update_target(session_, effective_target) == 0)
       target_ns_ = effective_target;
     if (guest_session_ && effective_target != guest_target_ns_ &&
@@ -662,7 +668,8 @@ class FrameHint {
     if (session_) {
       if (seams_.set_threads(session_, want.data(), count) != 0) return false;
     } else {
-      session_ = seams_.create(manager_, want.data(), count, target_ns_ ? target_ns_ : kSecondNs / 60);
+      session_ = seams_.create(manager_, want.data(), count,
+                               create_target_ns_ ? create_target_ns_ : target_ns_ ? target_ns_ : kSecondNs / 60);
       if (!session_) return false;
     }
     tids_.assign(want.begin(), want.begin() + count);
@@ -869,12 +876,15 @@ class FrameHint {
     if (guest_session_ && seams_.set_threads) {
       if (seams_.set_threads(guest_session_, take.data(), take.size()) != 0) return false;
     } else {
-      const int64_t target = guest_target_ns_ ? guest_target_ns_ : target_ns_ ? target_ns_ : kSecondNs / 60;
+      const int64_t target = guest_target_ns_ ? guest_target_ns_
+                             : target_ns_ ? target_ns_
+                             : create_target_ns_ ? create_target_ns_ : kSecondNs / 60;
       void* session = seams_.create(manager_, take.data(), take.size(), target);
       if (!session) return false;
       if (guest_session_) seams_.close(guest_session_);
       guest_session_ = session;
-      guest_target_ns_ = target;
+      // guest_target_ns_ stays unset until the report's confirming update succeeds below,
+      // as for a fresh process session: a failed update is tried again next report.
     }
     guest_tids_ = std::move(take);
     guest_refused_ = false;
@@ -982,6 +992,7 @@ class FrameHint {
   int64_t last_report_at_ = -1;
   int64_t sparse_since_ = -1;
   int64_t target_ns_ = 0;
+  int64_t create_target_ns_ = 0;  // the report's target, for a session created inside its scans
   int64_t since_ = 0;
   std::vector<int64_t> times_;
   size_t timed_out_ = 0;

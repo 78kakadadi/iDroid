@@ -39,6 +39,7 @@ struct Fake {
   bool drop_refused_tid_on_next_scan = false;         // remove refuse_tid after first refusal
   int creates = 0, sets = 0, closes = 0, scans = 0;
   std::vector<int64_t> targets, reports;
+  std::vector<int64_t> created;                     // the target each createSession carried
   struct WorkloadIncrease {
     bool cpu;
     bool gpu;
@@ -85,8 +86,9 @@ bool seam_guest_comm(int32_t tid, char (&comm)[64]) {
   snprintf(comm, sizeof comm, "%s\n", it->second.c_str());
   return true;
 }
-void* seam_create(void*, const int32_t* tids, size_t size, int64_t) {
+void* seam_create(void*, const int32_t* tids, size_t size, int64_t target) {
   ++g->creates;
+  g->created.push_back(target);
   g->asked.push_back(size);
   g->made.emplace_back(tids, tids + size);
   if (has_refused_tid(tids, size)) {
@@ -160,6 +162,30 @@ size_t logged(const char* text) {
 void second(FrameHint& hint) {
   g->now += 1000000000;
   hint.report(5000000, 8333333);
+}
+
+// A createSession carries the panel's target itself: some power HALs anchor the session at
+// creation and ignore the updateTargetWorkDuration() that follows, leaving 120 Hz at 60 Hz's
+// 16.67 ms. Both the process's and iOS's sessions must be created with 75% of the period.
+void test_session_created_with_panel_target() {
+  Fake fake;
+  g = &fake;
+  fake.threads = {101, 102};
+  fake.guests[500] = "WindowServer";
+  FrameHint hint(seam_say, test_seams(), &fake);
+  hint.add_guest(500, true);
+  hint.report(5000000, 8333333);
+  check(fake.creates == 2, "both sessions created");
+  check(fake.created == std::vector<int64_t>({6249999, 6249999}),
+        "created with 75% of the 120 Hz period");
+  check(fake.targets == std::vector<int64_t>({6249999, 6249999}),
+        "the update that follows confirms the same target");
+  fake.created.clear();
+  fake.targets.clear();
+  fake.now += 10000000;
+  hint.report(5000000, 4000000);
+  check(fake.created.empty() && fake.targets == std::vector<int64_t>({3000000, 3000000}),
+        "a period change reaches both live sessions");
 }
 
 void test_frame_policy() {
@@ -1573,6 +1599,7 @@ void test_guest_prioritizes_springboard_without_starving_apps() {
 }
 
 int main() {
+  test_session_created_with_panel_target();
   test_frame_policy();
   test_timeout_samples();
   test_thread_cap();
