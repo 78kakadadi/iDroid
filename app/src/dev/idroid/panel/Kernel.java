@@ -271,6 +271,9 @@ final class Kernel {
                 cmd.add("--dynamic-island");
                 cmd.add(islandMode);
             }
+            // Pin SpringBoard's main thread to the fast cores for the first frame after a
+            // touch: the layout SwiftUI does there is CPU-bound on a mid-range SoC.
+            if (highFps && !extra.contains("--home-cores")) cmd.add("--home-cores");
         }
         if (cpuDisplay) {
             // Drawn on the CPU there are no GPU options, --refresh included: at most ikernel's
