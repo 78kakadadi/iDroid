@@ -27,7 +27,7 @@ final class Locales {
 
     private Locales() { }
 
-    static void apply(Context c, File root) {
+    static void apply(Context c, File root, boolean highFps) {
         File fwprep = new File(c.getApplicationInfo().nativeLibraryDir, "libfwprep.so");
         if (!fwprep.exists()) return;
         Context host = host(c);
@@ -78,7 +78,7 @@ final class Locales {
             case UiModeManager.MODE_NIGHT_NO: cmd.add("no"); break;
             default: cmd.add("auto"); break;  // MODE_NIGHT_AUTO, MODE_NIGHT_CUSTOM
         }
-        accessibility(host, cmd);
+        accessibility(host, cmd, highFps);
         run(cmd, ProcessBuilder.Redirect.to(new File(root.getParentFile(), "fwprep-locale.log")));
     }
 
@@ -135,15 +135,21 @@ final class Locales {
 
     /**
      * Android's font size, "Remove animations" (or animations scaled to off) and bold text, as
-     * iOS's Text Size, Reduce Motion and Bold Text.
+     * iOS's Text Size, Reduce Motion and Bold Text. High frame rate mode also turns on
+     * Reduce Motion and Reduce Transparency, the iOS compositor costs it means to drop;
+     * the saved display settings stay as the user chose them.
      */
-    private static void accessibility(Context c, List<String> cmd) {
+    private static void accessibility(Context c, List<String> cmd, boolean highFps) {
         cmd.add("-textsize");
         cmd.add(textSize(c.getResources().getConfiguration().fontScale));
         android.content.ContentResolver cr = c.getContentResolver();
         float animations = android.provider.Settings.Global.getFloat(cr, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f);
         cmd.add("-reducemotion");
-        cmd.add(animations == 0f ? "yes" : "no");
+        cmd.add(animations == 0f || highFps ? "yes" : "no");
+        if (highFps) {
+            cmd.add("-reducetransparency");
+            cmd.add("yes");
+        }
         if (android.os.Build.VERSION.SDK_INT >= 31) {
             int weight = c.getResources().getConfiguration().fontWeightAdjustment;
             if (weight != Configuration.FONT_WEIGHT_ADJUSTMENT_UNDEFINED) {

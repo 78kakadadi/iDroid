@@ -790,6 +790,9 @@ final class Gpu {
         // paces its frames at the limit and PanelView asks the panel for its reported rate.
         // Keep 60 Hz on small-floor GPUs (e.g. 2-core Mali-G57) so high-refresh panels do not saturate them.
         float allowed = allowedRate(c, device, a.small);
+        if (device == Device.PHONE && c.getSharedPreferences("panel", Context.MODE_PRIVATE)
+                .getBoolean(HighFpsMode.KEY, false))
+            allowed = HighFpsMode.refreshHz(allowed, modesAtCurrentResolution(c));
         int limit = RefreshMode.current(c).hz;
         if (limit > 0 && allowed > limit) allowed = limit;
         if (allowed >= 10) Collections.addAll(o, "--refresh", String.valueOf(Math.round(allowed)));
@@ -842,6 +845,21 @@ final class Gpu {
         if (limit <= 0) return 0;
         float rate = Math.min(limit, allowedRate(c, false));
         return rate >= 10 ? Math.round(rate) : 0;
+    }
+
+    /** The refresh rates the default display offers at its current resolution, in Hz. */
+    private static float[] modesAtCurrentResolution(Context c) {
+        DisplayManager dm = c.getSystemService(DisplayManager.class);
+        Display d = dm == null ? null : dm.getDisplay(Display.DEFAULT_DISPLAY);
+        Display.Mode now = d == null ? null : d.getMode();
+        if (now == null) return null;
+        float[] rates = new float[d.getSupportedModes().length];
+        int n = 0;
+        for (Display.Mode m : d.getSupportedModes())
+            if (m.getPhysicalWidth() == now.getPhysicalWidth()
+                    && m.getPhysicalHeight() == now.getPhysicalHeight())
+                rates[n++] = m.getRefreshRate();
+        return java.util.Arrays.copyOf(rates, n);
     }
 
     /**

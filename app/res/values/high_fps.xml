@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<resources>
+    <string name="settings_high_fps">High frame rate mode</string>
+    <string name="settings_high_fps_detail">Next start: draws at 2× and at most 360 pt wide, asks for 120 Hz where the screen has that mode, and turns on iOS\'s Reduce Motion and Reduce Transparency. Overrides Interface size and Rendering quality while on; the saved choices return when off.</string>
+</resources>

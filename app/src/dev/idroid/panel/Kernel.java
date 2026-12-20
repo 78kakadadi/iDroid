@@ -177,6 +177,7 @@ final class Kernel {
         boolean camera = device != Device.PHONE || !safe && panelPrefs.getBoolean(CameraLink.ENABLED, true);
         boolean sileoSetting = !safe && device == Device.PHONE
                 && panelPrefs.getBoolean(SileoBootstrap.ENABLED + device.model, false);
+        boolean highFps = device == Device.PHONE && panelPrefs.getBoolean(HighFpsMode.KEY, false);
         PhoneDisplay display = null, lighter = null;
         String macPanelSpec = null;
         if (device == Device.PHONE) {
@@ -185,6 +186,7 @@ final class Kernel {
             int points = prefs.getInt(PhoneDisplay.WIDTH, 390);
             try {
                 display = Device.phoneDisplay(c, points, quality).effective(extra);
+                if (highFps && !extra.contains("--phone-display")) display = HighFpsMode.display(display);
                 // Drawn on the CPU, every pixel is the processor's to draw and the link's to
                 // carry: the same layout at 2x has 4/9 of 3x's. --phone-display in
                 // ikernel.args still decides either.
@@ -209,7 +211,7 @@ final class Kernel {
         Runnable guestPrep = () -> {
             GuestFiles.install(c, root, camera, sileoSetting, islandFill);
             syncAppliedSerial(home, bootSerial);
-            if (device.ios()) Locales.apply(c, root);  // Android's languages, region, clock format
+            if (device.ios()) Locales.apply(c, root, highFps);  // Android's languages, region, clock format
         };
         java.util.List<String> gpu;
         if (safe) {
@@ -298,7 +300,7 @@ final class Kernel {
         int beforeExtra = cmd.size();
         cmd.addAll(extra);
         boolean requestsGpu = BootStats.requestsGpu(cmd);
-        if (device.ios()) Locales.reduceTransparency(c, root, cpuDisplay);
+        if (device.ios()) Locales.reduceTransparency(c, root, cpuDisplay || highFps);
         if (program.isEmpty()) cmd.add("/sbin/launchd"); else cmd.addAll(program);
         File ended = new File(home, "ikernel.reboot");
         ended.delete();  // what an earlier system said as it ended

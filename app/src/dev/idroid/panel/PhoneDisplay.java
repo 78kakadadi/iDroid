@@ -72,6 +72,18 @@ final class PhoneDisplay {
 
     String spec() { return mode() + "@" + scale; }
 
+    /**
+     * The same panel at a width no wider than `maxPoints` and at `scale` (2 or 3). The
+     * height follows the same panel ratio and rounding as any other width on this screen;
+     * a smaller width already chosen is kept, so this never adds pixels.
+     */
+    PhoneDisplay capped(int maxPoints, int scale) {
+        final int p = Math.min(points, maxPoints);
+        final int q = scale == 2 ? 2 : 3;
+        if (p == points && q == quality) return this;
+        return new PhoneDisplay(p, q, false, shortSide, longSide);
+    }
+
     /** Snap an initial contact at the host rim to the corresponding edge of a 1:1 frame. */
     static float snapToHostRim(float y, int hostHeight, float top, float bottom, float band) {
         if (y >= hostHeight - band) return bottom;

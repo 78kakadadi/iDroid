@@ -923,6 +923,9 @@ public final class SettingsActivity extends Activity {
             indexSetting(R.string.phone_quality,
                     "quality render scale resolution 画质 渲染 分辨率", Page.DISPLAY,
                     R.drawable.ic_ui_home_display, indigo);
+            indexSetting(R.string.settings_high_fps,
+                    "high frame rate high fps 120 hz performance 高帧率 高刷 120帧 性能", Page.DISPLAY,
+                    R.drawable.ic_ui_home_display, indigo);
             indexSetting(R.string.phone_pixel_perfect,
                     "pixel perfect alignment 像素 精确 对齐", Page.DISPLAY,
                     R.drawable.ic_ui_home_display, indigo);
@@ -1393,21 +1396,30 @@ public final class SettingsActivity extends Activity {
         LinearLayout g;
         if (Device.current(this) == Device.PHONE) {
             android.content.SharedPreferences prefs = getSharedPreferences(PhoneDisplay.PREFS, MODE_PRIVATE);
+            android.content.SharedPreferences panelPrefs = getSharedPreferences("panel", MODE_PRIVATE);
             PhoneDisplay display = Device.phoneDisplay(this, prefs.getInt(PhoneDisplay.WIDTH, 390),
                     prefs.getInt(PhoneDisplay.SCALE, 3));
+            boolean highFps = panelPrefs.getBoolean(HighFpsMode.KEY, false);
+            PhoneDisplay shown = highFps ? HighFpsMode.display(display) : display;
             phoneDisplay = display;
             LinearLayout screen = group(getString(R.string.phone_display));
-            phoneZoomDetail = row(screen, getString(R.string.phone_zoom), pointsLabel(display.requestedWidth, display),
+            phoneZoomDetail = row(screen, getString(R.string.phone_zoom), pointsLabel(shown.requestedWidth, shown),
                     v -> chooseDisplay(prefs, display, true));
-            row(screen, getString(R.string.phone_quality), qualityLabel(display),
+            row(screen, getString(R.string.phone_quality), qualityLabel(shown),
                     v -> chooseDisplay(prefs, display, false));
+            ui.switchRow(screen, getString(R.string.settings_high_fps),
+                    getString(R.string.settings_high_fps_detail), highFps,
+                    (button, checked) -> {
+                        panelPrefs.edit().putBoolean(HighFpsMode.KEY, checked).apply();
+                        hint = getString(R.string.phone_next_boot);
+                        render();
+                    });
             // The default is worth knowing only while these still are; a choice just made says what it takes.
             ui.footer(screen, hint != null ? hint : getString(R.string.display_next_boot));
             ui.switchRow(group(null), getString(R.string.phone_pixel_perfect),
                     getString(R.string.phone_pixel_perfect_detail),
                     prefs.getBoolean(PhoneDisplay.PIXEL_PERFECT, false),
                     (button, checked) -> prefs.edit().putBoolean(PhoneDisplay.PIXEL_PERFECT, checked).apply());
-            android.content.SharedPreferences panelPrefs = getSharedPreferences("panel", MODE_PRIVATE);
             String islandLabel = getString(R.string.settings_dynamic_island);
             String[] islands = {getString(R.string.settings_dynamic_island_off),
                     getString(R.string.settings_dynamic_island_activities),

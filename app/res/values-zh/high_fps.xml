@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<resources>
+    <string name="settings_high_fps">高帧率模式</string>
+    <string name="settings_high_fps_detail">下次启动生效：固定 2× 渲染、界面宽度最多 360 pt，屏幕有 120Hz 模式时固定 120Hz，并打开 iOS 的“减弱动态效果”和“降低透明度”。开启期间覆盖上面的界面尺寸与渲染画质，关闭后恢复原选择。</string>
+</resources>
